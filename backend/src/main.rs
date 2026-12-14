@@ -138,16 +138,18 @@ async fn media_thumb(
         .find(|item| item.id == id)
         .ok_or(StatusCode::NOT_FOUND)?;
 
-    let media_path = Path::new(&media.path);
+    if media.kind != Photo {
+        return Err(StatusCode::NOT_FOUND);
+    }
 
+    let media_path = Path::new(&media.path);
     let thumb = thumbnail_path(media_path);
 
     if !thumb.exists() {
-        let _ =
-            generate_thumbnail(media_path, &thumb).map_err(|e| StatusCode::INTERNAL_SERVER_ERROR);
+        generate_thumbnail(media_path, &thumb).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }
 
-    let response = ServeFile::new(&media.path)
+    let response = ServeFile::new(&thumb)
         .oneshot(request)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;

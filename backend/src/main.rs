@@ -1,17 +1,16 @@
 use axum::{
     Json, Router,
-    extract::{Path, Request, State},
+    extract::{Path as RoutePath, Request, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::get,
 };
+use mime_guess::mime;
 use serde::Serialize;
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 use walkdir::WalkDir;
-
-use crate::MediaKind::Photo;
 
 #[derive(Debug, Clone, Serialize)]
 enum MediaKind {
@@ -60,7 +59,7 @@ async fn list_medias(State(state): State<AppState>) -> Json<Vec<MediaFile>> {
 
 async fn get_media(
     State(state): State<AppState>,
-    Path(id): Path<u32>,
+    RoutePath(id): RoutePath<u32>,
 ) -> Result<Json<MediaFile>, StatusCode> {
     let item = state
         .files
@@ -74,7 +73,7 @@ async fn get_media(
 
 async fn media_file(
     State(state): State<AppState>,
-    Path(id): Path<u32>,
+    RoutePath(id): RoutePath<u32>,
     request: Request,
 ) -> Result<Response, StatusCode> {
     let media = state
@@ -87,7 +86,7 @@ async fn media_file(
     let response = ServeFile::new(&media.path)
         .oneshot(request)
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR);
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     Ok(response.into_response())
 }
@@ -101,10 +100,18 @@ fn scan_medias() -> Vec<MediaFile> {
             medias.push(MediaFile {
                 id: medias.len() as u32 + 1,
                 path: entry.path().display().to_string(),
-                kind: Photo,
+                kind: classify_file(entry.path()),
             });
         }
     }
 
     medias
+}
+
+fn classify_file(path: &Path) -> MediaKind {
+    match mime_guess::from_path(path).first() {
+        Some(mime_type) if mime_type.type_() == mime::IMAGE => MediaKind::Photo,
+        Some(mime_type) if mime_type.type_() == mime::VIDEO => MediaKind::Video,
+        _ => MediaKind::Other,
+    }
 }

@@ -193,6 +193,7 @@ dependencies = [
  "axum",
  "image",
  "kamadak-exif",
+ "mime_guess",
  "serde",
  "sqlx",
  "tokio",

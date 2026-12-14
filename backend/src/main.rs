@@ -146,7 +146,15 @@ async fn media_thumb(
     let thumb = thumbnail_path(media_path);
 
     if !thumb.exists() {
-        generate_thumbnail(media_path, &thumb).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let source = PathBuf::from(&media_path);
+        let destination = thumb.clone();
+
+        tokio::task::spawn_blocking(move || {
+            generate_thumbnail(source.as_path(), destination.as_path())
+        })
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }
 
     let response = ServeFile::new(&thumb)
@@ -168,6 +176,7 @@ fn generate_thumbnail(source: &Path, destination: &Path) -> Result<(), image::Im
     }
 
     image::open(source)?.thumbnail(320, 320).save(destination)?;
+    println!("Thumbnail of {:?} saved at {:?}", source, destination);
     Ok(())
 }
 

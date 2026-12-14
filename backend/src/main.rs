@@ -12,7 +12,7 @@ use tower::ServiceExt;
 use tower_http::services::ServeFile;
 use walkdir::WalkDir;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 enum MediaKind {
     Photo,
     Video,
@@ -80,7 +80,6 @@ async fn media_file(
         .files
         .iter()
         .find(|item| item.id == id)
-        .cloned()
         .ok_or(StatusCode::NOT_FOUND)?;
 
     let response = ServeFile::new(&media.path)
@@ -97,10 +96,15 @@ fn scan_medias() -> Vec<MediaFile> {
     for entry in WalkDir::new("../medias").min_depth(1) {
         let entry = entry.expect("Unable to read entry");
         if entry.file_type().is_file() {
+            let mime = classify_file(entry.path());
+            if mime == MediaKind::Other {
+                continue;
+            }
+
             medias.push(MediaFile {
                 id: medias.len() as u32 + 1,
                 path: entry.path().display().to_string(),
-                kind: classify_file(entry.path()),
+                kind: mime,
             });
         }
     }

@@ -68,14 +68,8 @@ async fn get_media(
     State(state): State<AppState>,
     RoutePath(id): RoutePath<u32>,
 ) -> Result<Json<MediaFile>, StatusCode> {
-    let item = state
-        .files
-        .iter()
-        .find(|item| item.id == id)
-        .cloned()
-        .ok_or(StatusCode::NOT_FOUND)?;
-
-    Ok(Json(item))
+    let media = find_media(&state.files.clone(), id).map_err(|_| StatusCode::NOT_FOUND)?;
+    Ok(Json(media))
 }
 
 async fn media_file(
@@ -83,11 +77,7 @@ async fn media_file(
     RoutePath(id): RoutePath<u32>,
     request: Request,
 ) -> Result<Response, StatusCode> {
-    let media = state
-        .files
-        .iter()
-        .find(|item| item.id == id)
-        .ok_or(StatusCode::NOT_FOUND)?;
+    let media = find_media(&state.files.clone(), id).map_err(|_| StatusCode::NOT_FOUND)?;
 
     let response = ServeFile::new(&media.path)
         .oneshot(request)
@@ -132,9 +122,7 @@ async fn media_thumb(
     RoutePath(id): RoutePath<u32>,
     request: Request,
 ) -> Result<Response, StatusCode> {
-    let media = find_media(&state.files.clone(), id)
-        .map_err(|_| StatusCode::NOT_FOUND)
-        .unwrap();
+    let media = find_media(&state.files.clone(), id).map_err(|_| StatusCode::NOT_FOUND)?;
 
     if media.kind != Photo {
         return Err(StatusCode::NOT_FOUND);
@@ -189,7 +177,8 @@ fn find_media(files: &[MediaFile], id: u32) -> Result<MediaFile, StatusCode> {
     files
         .iter()
         .find(|media| media.id == id)
-        .unwrap_or(StatusCode::NOT_FOUND)
+        .ok_or(StatusCode::NOT_FOUND)
+        .cloned()
 }
 
 #[cfg(test)]

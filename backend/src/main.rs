@@ -132,11 +132,9 @@ async fn media_thumb(
     RoutePath(id): RoutePath<u32>,
     request: Request,
 ) -> Result<Response, StatusCode> {
-    let media = state
-        .files
-        .iter()
-        .find(|item| item.id == id)
-        .ok_or(StatusCode::NOT_FOUND)?;
+    let media = find_media(&state.files.clone(), id)
+        .map_err(|_| StatusCode::NOT_FOUND)
+        .unwrap();
 
     if media.kind != Photo {
         return Err(StatusCode::NOT_FOUND);
@@ -146,7 +144,7 @@ async fn media_thumb(
     let thumb = thumbnail_path(media_path);
 
     if !thumb.exists() {
-        let source = PathBuf::from(&media_path);
+        let source = media_path.to_path_buf();
         let destination = thumb.clone();
 
         tokio::task::spawn_blocking(move || {
@@ -185,6 +183,13 @@ fn thumbnail_path(source: &Path) -> PathBuf {
         .strip_prefix("../medias")
         .expect("Could not remove prefix");
     Path::new("../cache/thumbnails").join(prefix)
+}
+
+fn find_media(files: &[MediaFile], id: u32) -> Result<MediaFile, StatusCode> {
+    files
+        .iter()
+        .find(|media| media.id == id)
+        .unwrap_or(StatusCode::NOT_FOUND)
 }
 
 #[cfg(test)]

@@ -6,18 +6,17 @@ use axum::{
     routing::get,
 };
 use mime_guess::mime;
-use serde::{Serialize};
+use serde::Serialize;
 use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
+    process::Command,
     sync::Arc,
 };
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 use walkdir::WalkDir;
-
-use crate::MediaKind::Photo;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 enum MediaKind {
@@ -29,6 +28,7 @@ enum MediaKind {
 #[derive(Clone, Serialize)]
 struct MediaFile {
     id: u32,
+    #[serde(skip_serializing)]
     path: String,
     kind: MediaKind,
 }
@@ -43,16 +43,13 @@ type SharedIndividualLock = Arc<IndividualThumbnailLock>;
 // Couche 3 : un verrou par miniature
 // PathBuf = le chemin de la miniature
 // SharedIndividualLock = le verrou partagé entre les threads sur une miniature particulière
-type ThumbnailsLocksDictionnary = HashMap<PathBuf, SharedIndividualLock>;
+type ThumbnailsLocksDictionary = HashMap<PathBuf, SharedIndividualLock>;
 
 // Couche 4 : le verrou sur le dictionnaire de miniature
-type LockedThumbnails = std::sync::Mutex<ThumbnailsLocksDictionnary>;
+type LockedThumbnails = std::sync::Mutex<ThumbnailsLocksDictionary>;
 
 // Couche 5 : partage du verrou entre tous les threads
 type SharedLockedThumbnailDictionnary = Arc<LockedThumbnails>;
-
-// type ThumbLock = Arc<tokio::sync::Mutex<()>>;
-// type ThumbLocks = Arc<std::sync::Mutex<HashMap<PathBuf, ThumbLock>>>;
 
 #[derive(Clone)]
 struct AppState {
@@ -150,12 +147,12 @@ async fn media_thumb(
 ) -> Result<Response, StatusCode> {
     let media = find_media(&state.files, id)?;
 
-    if media.kind != Photo {
+    if media.kind == MediaKind::Other {
         return Err(StatusCode::NOT_FOUND);
     }
 
     let media_path = Path::new(&media.path);
-    let thumb = thumbnail_path(media_path);
+    let thumb = thumbnail_path(media_path, &media.kind);
 
     if !thumb.exists() {
         let lock = {
@@ -170,7 +167,13 @@ async fn media_thumb(
             let destination = thumb.clone();
 
             tokio::task::spawn_blocking(move || {
-                generate_thumbnail(source.as_path(), destination.as_path())
+                if media.kind == MediaKind::Photo {
+                    generate_thumbnail(source.as_path(), destination.as_path())
+                        .map_err(|e| e.to_string())
+                } else {
+                    generate_video_thumbnail(source.as_path(), destination.as_path())
+                        .map_err(|e| e.to_string())
+                }
             })
             .await
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
@@ -208,11 +211,37 @@ fn generate_thumbnail(source: &Path, destination: &Path) -> Result<(), image::Im
     Ok(())
 }
 
-fn thumbnail_path(source: &Path) -> PathBuf {
+fn thumbnail_path(source: &Path, kind: &MediaKind) -> PathBuf {
     let prefix = source
         .strip_prefix("../medias")
         .expect("Could not remove prefix");
-    Path::new("../cache/thumbnails").join(prefix)
+
+    if kind.clone() == MediaKind::Photo {
+        Path::new("../cache/thumbnails").join(prefix)
+    } else {
+        Path::new("../cache/thumbnails").join(format!("{}.jpg", prefix.to_str().unwrap()))
+    }
+}
+
+fn generate_video_thumbnail(source: &Path, destination: &Path) -> std::io::Result<()> {
+    if let Some(parent) = destination.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+
+    let temp_path = destination.with_extension("part.jpg");
+    let status = Command::new("ffmpeg")
+        .args(["-nostdin", "-y", "-loglevel", "error", "-ss", "5", "-i"])
+        .arg(source)
+        .args(["-frames:v", "1", "-vf", "scale=320:-1"])
+        .arg(&temp_path)
+        .status()?;
+
+    if !status.success() {
+        return Err(std::io::Error::other("ffmpeg a échoué"));
+    }
+
+    fs::rename(&temp_path, destination)?;
+    Ok(())
 }
 
 fn find_media(files: &[MediaFile], id: u32) -> Result<MediaFile, StatusCode> {
@@ -230,8 +259,16 @@ mod tests {
     #[test]
     fn thumbnail_path_mirrors_structure() {
         assert_eq!(
-            thumbnail_path(Path::new("../medias/PRÉPARATIFS RETOUCHÉES/VBR09166.jpg")),
-            PathBuf::from("../cache/thumbnails/PRÉPARATIFS RETOUCHÉES/VBR09166.jpg")
+            thumbnail_path(Path::new("../medias/A/B.jpg"), &MediaKind::Photo),
+            PathBuf::from("../cache/thumbnails/A/B.jpg")
+        )
+    }
+
+    #[test]
+    fn thumbnail_path_adds_jpg() {
+        assert_eq!(
+            thumbnail_path(Path::new("../medias/A.mp4"), &MediaKind::Video),
+            PathBuf::from("../cache/thumbnails/A.mp4.jpg")
         )
     }
 }

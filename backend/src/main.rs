@@ -6,8 +6,9 @@ use axum::{
     routing::get,
 };
 use mime_guess::mime;
-use serde::Serialize;
+use serde::{Serialize};
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     sync::Arc,
@@ -32,15 +33,40 @@ struct MediaFile {
     kind: MediaKind,
 }
 
+// Couche 1 : le verrou sur le fichier même
+// Mutex de Tokio car requête asynchrone
+type IndividualThumbnailLock = tokio::sync::Mutex<()>;
+
+// Couche 2 : le partage du verrou entre les requêtes
+type SharedIndividualLock = Arc<IndividualThumbnailLock>;
+
+// Couche 3 : un verrou par miniature
+// PathBuf = le chemin de la miniature
+// SharedIndividualLock = le verrou partagé entre les threads sur une miniature particulière
+type ThumbnailsLocksDictionnary = HashMap<PathBuf, SharedIndividualLock>;
+
+// Couche 4 : le verrou sur le dictionnaire de miniature
+type LockedThumbnails = std::sync::Mutex<ThumbnailsLocksDictionnary>;
+
+// Couche 5 : partage du verrou entre tous les threads
+type SharedLockedThumbnailDictionnary = Arc<LockedThumbnails>;
+
+// type ThumbLock = Arc<tokio::sync::Mutex<()>>;
+// type ThumbLocks = Arc<std::sync::Mutex<HashMap<PathBuf, ThumbLock>>>;
+
 #[derive(Clone)]
 struct AppState {
     files: Arc<Vec<MediaFile>>,
+    thumb_locks: SharedLockedThumbnailDictionnary,
 }
 
 #[tokio::main]
 async fn main() {
+    let files = Arc::new(scan_medias());
+
     let state = AppState {
-        files: Arc::new(scan_medias()),
+        files,
+        thumb_locks: Arc::new(std::sync::Mutex::new(HashMap::new())),
     };
 
     let app = Router::new()
@@ -68,7 +94,7 @@ async fn get_media(
     State(state): State<AppState>,
     RoutePath(id): RoutePath<u32>,
 ) -> Result<Json<MediaFile>, StatusCode> {
-    let media = find_media(&state.files.clone(), id).map_err(|_| StatusCode::NOT_FOUND)?;
+    let media = find_media(&state.files, id)?;
     Ok(Json(media))
 }
 
@@ -77,7 +103,7 @@ async fn media_file(
     RoutePath(id): RoutePath<u32>,
     request: Request,
 ) -> Result<Response, StatusCode> {
-    let media = find_media(&state.files.clone(), id).map_err(|_| StatusCode::NOT_FOUND)?;
+    let media = find_media(&state.files, id)?;
 
     let response = ServeFile::new(&media.path)
         .oneshot(request)
@@ -122,7 +148,7 @@ async fn media_thumb(
     RoutePath(id): RoutePath<u32>,
     request: Request,
 ) -> Result<Response, StatusCode> {
-    let media = find_media(&state.files.clone(), id).map_err(|_| StatusCode::NOT_FOUND)?;
+    let media = find_media(&state.files, id)?;
 
     if media.kind != Photo {
         return Err(StatusCode::NOT_FOUND);
@@ -132,15 +158,24 @@ async fn media_thumb(
     let thumb = thumbnail_path(media_path);
 
     if !thumb.exists() {
-        let source = media_path.to_path_buf();
-        let destination = thumb.clone();
+        let lock = {
+            let mut locks = state.thumb_locks.lock().unwrap();
+            locks.entry(thumb.clone()).or_default().clone()
+        };
 
-        tokio::task::spawn_blocking(move || {
-            generate_thumbnail(source.as_path(), destination.as_path())
-        })
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let _guard = lock.lock().await;
+
+        if !thumb.exists() {
+            let source = media_path.to_path_buf();
+            let destination = thumb.clone();
+
+            tokio::task::spawn_blocking(move || {
+                generate_thumbnail(source.as_path(), destination.as_path())
+            })
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        }
     }
 
     let response = ServeFile::new(&thumb)
@@ -161,7 +196,14 @@ fn generate_thumbnail(source: &Path, destination: &Path) -> Result<(), image::Im
         let _ = fs::create_dir_all(parent);
     }
 
-    image::open(source)?.thumbnail(320, 320).save(destination)?;
+    let format = image::ImageFormat::from_path(destination)?;
+    let temp_path = PathBuf::from(format!("{}.part", destination.display()));
+    image::open(source)?
+        .thumbnail(320, 320)
+        .save_with_format(&temp_path, format)?;
+
+    fs::rename(temp_path, destination)?;
+
     println!("Thumbnail of {:?} saved at {:?}", source, destination);
     Ok(())
 }

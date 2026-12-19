@@ -1,4 +1,3 @@
-// pub(crate) mod database {
 use std::{fs, path::Path};
 
 use sqlx::{SqlitePool, sqlite::SqliteConnectOptions};
@@ -28,32 +27,25 @@ pub(crate) async fn init_database() -> Result<SqlitePool, sqlx::Error> {
 
 pub(crate) async fn insert_media(
     pool: &SqlitePool,
-    path: &Path,
+    path: &str,
     kind: &MediaKind,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
         "
         INSERT INTO medias(path, kind) VALUES (?,?)
+        ON CONFLICT(path) DO NOTHING
         ",
     )
-    .bind(path.to_str())
-    .bind(format!("{:?}", kind))
+    .bind(path)
+    .bind(kind.as_str())
     .execute(pool)
     .await?;
 
-    Ok(())
+    Ok(result.rows_affected() == 1)
 }
 
 pub(crate) async fn count_medias(pool: &SqlitePool) -> Result<i64, sqlx::Error> {
-    let result = sqlx::query_scalar(
-        "
-SELECT COUNT(id) FROM medias
-    ",
-    )
-    .fetch_one(pool)
-    .await
-    .unwrap();
-
-    Ok(result)
+    sqlx::query_scalar("SELECT COUNT(id) FROM medias")
+        .fetch_one(pool)
+        .await
 }
-// }

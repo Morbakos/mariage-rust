@@ -29,6 +29,16 @@ enum MediaKind {
     Other,
 }
 
+impl MediaKind {
+    fn as_str(&self) -> &'static str {
+        match self {
+            MediaKind::Photo => "Photo",
+            MediaKind::Video => "Video",
+            MediaKind::Other => "Other",
+        }
+    }
+}
+
 #[derive(Clone, Serialize)]
 struct MediaFile {
     id: u32,
@@ -71,7 +81,7 @@ async fn main() {
     let pool = database::init_database()
         .await
         .expect("Unable to create database file");
-    
+
     println!(
         "Found {} medias in db",
         database::count_medias(&pool)

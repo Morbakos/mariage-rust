@@ -287,7 +287,10 @@ fn generate_video_thumbnail(source: &Path, destination: &Path) -> std::io::Resul
             return Err(std::io::Error::other("ffmpeg a échoué"));
         }
 
-        fs::rename(&temp_path, destination)?;
+        if temp_path.exists() {
+            fs::rename(&temp_path, destination)?;
+            return Ok(());
+        }
     }
 
     Ok(())

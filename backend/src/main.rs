@@ -56,7 +56,7 @@ type SharedLockedThumbnailDictionnary = Arc<LockedThumbnails>;
 struct AppState {
     files: Arc<Vec<MediaFile>>,
     thumb_locks: SharedLockedThumbnailDictionnary,
-    semaphore: Arc<Semaphore>
+    semaphore: Arc<Semaphore>,
 }
 
 #[tokio::main]
@@ -67,7 +67,7 @@ async fn main() {
     let state = AppState {
         files,
         thumb_locks: Arc::new(std::sync::Mutex::new(HashMap::new())),
-        semaphore: Arc::new(Semaphore::new(maximum_amount_of_thumbnails_in_parallel))
+        semaphore: Arc::new(Semaphore::new(maximum_amount_of_thumbnails_in_parallel)),
     };
 
     let background_state = state.clone();
@@ -87,7 +87,9 @@ async fn main() {
         }
 
         for h in handles {
-            let _ = h.await;
+            if let Err(err) = h.await {
+                eprintln!("Echec de la generation de la miniature {err}")
+            }
         }
 
         println!("Prégénération des miniatures terminées");

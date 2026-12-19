@@ -56,29 +56,30 @@ type SharedLockedThumbnailDictionnary = Arc<LockedThumbnails>;
 struct AppState {
     files: Arc<Vec<MediaFile>>,
     thumb_locks: SharedLockedThumbnailDictionnary,
+    semaphore: Arc<Semaphore>
 }
 
 #[tokio::main]
 async fn main() {
     let files = Arc::new(scan_medias());
+    let maximum_amount_of_thumbnails_in_parallel = 5;
 
     let state = AppState {
         files,
         thumb_locks: Arc::new(std::sync::Mutex::new(HashMap::new())),
+        semaphore: Arc::new(Semaphore::new(maximum_amount_of_thumbnails_in_parallel))
     };
 
     let background_state = state.clone();
-    let maximum_amount_of_thumbnails_in_parallel = 5;
-    let semaphore = Arc::new(Semaphore::new(maximum_amount_of_thumbnails_in_parallel));
 
     tokio::spawn(async move {
         let mut handles = vec![];
 
         for media in background_state.files.iter().cloned() {
-            let sem = semaphore.clone();
+            // let sem = semaphore.clone();
             let state = background_state.clone();
             handles.push(tokio::spawn(async move {
-                let _permit = sem.acquire_owned().await.unwrap();
+                // let _permit = sem.acquire_owned().await.unwrap();
                 if let Err(e) = ensure_thumbnail(&state, &media).await {
                     eprintln!("Could not generate thumbnails for {} : {e}", media.path);
                 }
@@ -203,6 +204,7 @@ async fn ensure_thumbnail(state: &AppState, media: &MediaFile) -> Result<PathBuf
         let _guard = lock.lock().await;
 
         if !thumb.exists() {
+            let _permit = state.semaphore.clone().acquire_owned().await.unwrap();
             let source = media_path.to_path_buf();
             let destination = thumb.clone();
 

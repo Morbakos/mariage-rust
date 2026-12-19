@@ -7,6 +7,7 @@ use axum::{
 };
 use mime_guess::mime;
 use serde::Serialize;
+use sqlx::SqlitePool;
 use std::{
     collections::HashMap,
     fs,
@@ -18,6 +19,8 @@ use tokio::sync::Semaphore;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 use walkdir::WalkDir;
+
+mod database;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 enum MediaKind {
@@ -57,6 +60,7 @@ struct AppState {
     files: Arc<Vec<MediaFile>>,
     thumb_locks: SharedLockedThumbnailDictionnary,
     semaphore: Arc<Semaphore>,
+    pool: SqlitePool,
 }
 
 #[tokio::main]
@@ -64,10 +68,22 @@ async fn main() {
     let files = Arc::new(scan_medias());
     let maximum_amount_of_thumbnails_in_parallel = 5;
 
+    let pool = database::init_database()
+        .await
+        .expect("Unable to create database file");
+    
+    println!(
+        "Found {} medias in db",
+        database::count_medias(&pool)
+            .await
+            .expect("Unable to retrieve media count")
+    );
+
     let state = AppState {
         files,
         thumb_locks: Arc::new(std::sync::Mutex::new(HashMap::new())),
         semaphore: Arc::new(Semaphore::new(maximum_amount_of_thumbnails_in_parallel)),
+        pool,
     };
 
     let background_state = state.clone();
@@ -293,7 +309,10 @@ fn generate_video_thumbnail(source: &Path, destination: &Path) -> std::io::Resul
         }
     }
 
-    Ok(())
+    Err(std::io::Error::other(format!(
+        "Unable to generate thumbnail for {}",
+        source.display()
+    )))
 }
 
 fn find_media(files: &[MediaFile], id: u32) -> Result<MediaFile, StatusCode> {

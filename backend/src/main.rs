@@ -195,7 +195,7 @@ async fn media_thumb(
 async fn ensure_thumbnail(state: &AppState, media: &MediaFile) -> Result<PathBuf, String> {
     let media_path = Path::new(&media.path);
     let thumb = thumbnail_path(media_path, &media.kind);
-    let media = media.clone();
+    let kind = media.kind.clone();
 
     if !thumb.exists() {
         let lock = {
@@ -211,7 +211,7 @@ async fn ensure_thumbnail(state: &AppState, media: &MediaFile) -> Result<PathBuf
             let destination = thumb.clone();
 
             tokio::task::spawn_blocking(move || {
-                if media.kind == MediaKind::Photo {
+                if kind == MediaKind::Photo {
                     generate_thumbnail(&source, &destination).map_err(|e| e.to_string())
                 } else {
                     generate_video_thumbnail(&source, &destination).map_err(|e| e.to_string())
@@ -269,7 +269,15 @@ fn generate_video_thumbnail(source: &Path, destination: &Path) -> std::io::Resul
 
     for time in [5, 0] {
         let status = Command::new("ffmpeg")
-            .args(["-nostdin", "-y", "-loglevel", "error", "-ss", &time.to_string(), "-i"])
+            .args([
+                "-nostdin",
+                "-y",
+                "-loglevel",
+                "error",
+                "-ss",
+                &time.to_string(),
+                "-i",
+            ])
             .arg(source)
             .args(["-frames:v", "1", "-vf", "scale=320:-1"])
             .arg(&temp_path)

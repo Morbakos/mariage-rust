@@ -266,18 +266,22 @@ fn generate_video_thumbnail(source: &Path, destination: &Path) -> std::io::Resul
     }
 
     let temp_path = destination.with_extension("part.jpg");
-    let status = Command::new("ffmpeg")
-        .args(["-nostdin", "-y", "-loglevel", "error", "-ss", "5", "-i"])
-        .arg(source)
-        .args(["-frames:v", "1", "-vf", "scale=320:-1"])
-        .arg(&temp_path)
-        .status()?;
 
-    if !status.success() {
-        return Err(std::io::Error::other("ffmpeg a échoué"));
+    for time in [5, 0] {
+        let status = Command::new("ffmpeg")
+            .args(["-nostdin", "-y", "-loglevel", "error", "-ss", &time.to_string(), "-i"])
+            .arg(source)
+            .args(["-frames:v", "1", "-vf", "scale=320:-1"])
+            .arg(&temp_path)
+            .status()?;
+
+        if !status.success() {
+            return Err(std::io::Error::other("ffmpeg a échoué"));
+        }
+
+        fs::rename(&temp_path, destination)?;
     }
 
-    fs::rename(&temp_path, destination)?;
     Ok(())
 }
 

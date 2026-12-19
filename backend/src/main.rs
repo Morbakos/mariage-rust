@@ -14,6 +14,7 @@ use std::{
     process::Command,
     sync::Arc,
 };
+use tokio::sync::Semaphore;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 use walkdir::WalkDir;
@@ -65,6 +66,31 @@ async fn main() {
         files,
         thumb_locks: Arc::new(std::sync::Mutex::new(HashMap::new())),
     };
+
+    let background_state = state.clone();
+    let maximum_amount_of_thumbnails_in_parallel = 5;
+    let semaphore = Arc::new(Semaphore::new(maximum_amount_of_thumbnails_in_parallel));
+
+    tokio::spawn(async move {
+        let mut handles = vec![];
+
+        for media in background_state.files.iter().cloned() {
+            let sem = semaphore.clone();
+            let state = background_state.clone();
+            handles.push(tokio::spawn(async move {
+                let _permit = sem.acquire_owned().await.unwrap();
+                if let Err(e) = ensure_thumbnail(&state, &media).await {
+                    eprintln!("Could not generate thumbnails for {} : {e}", media.path);
+                }
+            }));
+        }
+
+        for h in handles {
+            let _ = h.await;
+        }
+
+        println!("Prégénération des miniatures terminées");
+    });
 
     let app = Router::new()
         .route("/api/health", get(health))
@@ -151,8 +177,22 @@ async fn media_thumb(
         return Err(StatusCode::NOT_FOUND);
     }
 
+    let thumb = ensure_thumbnail(&state, &media)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    let response = ServeFile::new(&thumb)
+        .oneshot(request)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    Ok(response.into_response())
+}
+
+async fn ensure_thumbnail(state: &AppState, media: &MediaFile) -> Result<PathBuf, String> {
     let media_path = Path::new(&media.path);
     let thumb = thumbnail_path(media_path, &media.kind);
+    let media = media.clone();
 
     if !thumb.exists() {
         let lock = {
@@ -168,25 +208,18 @@ async fn media_thumb(
 
             tokio::task::spawn_blocking(move || {
                 if media.kind == MediaKind::Photo {
-                    generate_thumbnail(source.as_path(), destination.as_path())
-                        .map_err(|e| e.to_string())
+                    generate_thumbnail(&source, &destination).map_err(|e| e.to_string())
                 } else {
-                    generate_video_thumbnail(source.as_path(), destination.as_path())
-                        .map_err(|e| e.to_string())
+                    generate_video_thumbnail(&source, &destination).map_err(|e| e.to_string())
                 }
             })
             .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
         }
     }
 
-    let response = ServeFile::new(&thumb)
-        .oneshot(request)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    Ok(response.into_response())
+    Ok(thumb)
 }
 
 fn generate_thumbnail(source: &Path, destination: &Path) -> Result<(), image::ImageError> {
